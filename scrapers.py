@@ -1,8 +1,7 @@
-import requests
-from bs4 import BeautifulSoup
 import base64
 import asyncio
 import aiohttp
+from bs4 import BeautifulSoup
 
 # A base class for all scrapers to inherit from, promoting a consistent interface.
 class Scraper:
@@ -13,15 +12,19 @@ class Scraper:
         }
 
     async def run(self, session):
-        raise NotImplementedError("Each scraper must implement the 'run' method.")
+        """Each scraper must implement this method to perform its scraping task."""
+        raise NotImplementedError
 
-    def _extract_links_from_text(self, text):
-        """Extracts V2Ray links from a block of text."""
+    def _extract_links_from_text(self, text, source_url):
+        """
+        A helper method to extract V2Ray links from a block of text and pair them 
+        with their source URL. Returns a list of (link, source_url) tuples.
+        """
         links = []
         for line in text.strip().splitlines():
             line = line.strip()
             if line.startswith(('vless://', 'vmess://', 'trojan://', 'ss://')):
-                links.append(line)
+                links.append((line, source_url))
         return links
 
 # Scraper for V2Nodes.com individual server pages.
@@ -31,16 +34,15 @@ class V2NodesScraper(Scraper):
         self.base_url = "https://v2nodes.com/"
 
     async def run(self, session):
-        print(f"[{self.name}] Starting scrape...")
         server_links = await self._scrape_main_page(session)
         if not server_links:
             return []
         
         tasks = [self._scrape_server_page(session, link) for link in server_links]
-        results = await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
         
-        all_links = [link for sublist in results for link in sublist]
-        print(f"[{self.name}] Finished. Found {len(all_links)} links.")
+        # Flatten the list of lists into a single list
+        all_links = [link for res in results if isinstance(res, list) for link in res]
         return all_links
 
     async def _scrape_main_page(self, session):
@@ -50,14 +52,12 @@ class V2NodesScraper(Scraper):
                 text = await response.text()
                 soup = BeautifulSoup(text, 'html.parser')
                 
-                server_links = []
+                urls = []
                 for a_tag in soup.select('#serversList a[href*="/servers/"]'):
-                    relative_path = a_tag['href']
-                    full_url = self.base_url.rstrip('/') + relative_path
-                    server_links.append(full_url)
-                return server_links
+                    urls.append(self.base_url.rstrip('/') + a_tag['href'])
+                return urls
         except Exception as e:
-            print(f"[{self.name}] Error fetching main page: {e}")
+            print(f"[{self.name}] Error on main page: {e}")
             return []
 
     async def _scrape_server_page(self, session, url):
@@ -66,13 +66,12 @@ class V2NodesScraper(Scraper):
                 response.raise_for_status()
                 text = await response.text()
                 soup = BeautifulSoup(text, 'html.parser')
-                
-                vless_textarea = soup.find('textarea')
-                if vless_textarea:
-                    return self._extract_links_from_text(vless_textarea.text)
+                textarea = soup.find('textarea')
+                if textarea:
+                    return self._extract_links_from_text(textarea.text, self.base_url)
                 return []
         except Exception as e:
-            print(f"[{self.name}] Error fetching server page {url}: {e}")
+            # Don't print error for every single server page, as it's common for them to fail
             return []
 
 # Scraper for V2Nodes subscription link.
@@ -82,23 +81,18 @@ class V2NodesSubscriptionScraper(Scraper):
         self.base_url = "https://www.v2nodes.com/"
 
     async def run(self, session):
-        print(f"[{self.name}] Starting scrape...")
         subscription_url = await self._get_subscription_link(session)
         if not subscription_url:
-            print(f"[{self.name}] Could not find subscription link.")
             return []
 
         try:
             async with session.get(subscription_url, headers=self.headers, timeout=20) as response:
                 response.raise_for_status()
                 content = await response.text()
-                decoded_bytes = base64.b64decode(content.strip())
-                decoded_string = decoded_bytes.decode('utf-8')
-                links = self._extract_links_from_text(decoded_string)
-                print(f"[{self.name}] Finished. Found {len(links)} links.")
-                return links
+                decoded_string = base64.b64decode(content.strip()).decode('utf-8')
+                return self._extract_links_from_text(decoded_string, subscription_url)
         except Exception as e:
-            print(f"[{self.name}] Error fetching or decoding subscription content: {e}")
+            print(f"[{self.name}] Error fetching/decoding subscription: {e}")
             return []
 
     async def _get_subscription_link(self, session):
@@ -107,45 +101,32 @@ class V2NodesSubscriptionScraper(Scraper):
                 response.raise_for_status()
                 text = await response.text()
                 soup = BeautifulSoup(text, 'html.parser')
-                
                 sub_input = soup.find('input', {'id': 'subscription'})
-                if sub_input and 'value' in sub_input.attrs:
-                    return sub_input['value']
-                return None
-        except Exception as e:
-            print(f"[{self.name}] Error getting subscription link from main page: {e}")
+                return sub_input['value'] if sub_input else None
+        except Exception:
             return None
-            
+
 # Scraper for raw text files from GitHub.
 class GitHubRawScraper(Scraper):
-    def __init__(self, urls, private_urls=None, token=None):
+    def __init__(self, public_urls, private_urls=None, token=None):
         super().__init__("GitHubRaw")
-        self.urls = urls
-        self.private_urls = private_urls or []
-        if token:
+        self.urls = public_urls + (private_urls or [])
+        if token and private_urls:
             self.headers['Authorization'] = f'token {token}'
 
     async def run(self, session):
-        print(f"[{self.name}] Starting scrape...")
-        public_tasks = [self._fetch_raw_url(session, url) for url in self.urls]
-        private_tasks = [self._fetch_raw_url(session, url, is_private=True) for url in self.private_urls]
-        
-        results = await asyncio.gather(*(public_tasks + private_tasks))
-        
-        all_links = [link for sublist in results for link in sublist]
-        print(f"[{self.name}] Finished. Found {len(all_links)} links.")
-        return all_links
+        tasks = [self._fetch_raw_url(session, url) for url in self.urls]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return [link for res in results if isinstance(res, list) for link in res]
 
-    async def _fetch_raw_url(self, session, url, is_private=False):
+    async def _fetch_raw_url(self, session, url):
         try:
-            # Use specific headers for private repos if a token was provided
-            headers = self.headers if is_private else {k: v for k, v in self.headers.items() if k != 'Authorization'}
-            async with session.get(url, headers=headers, timeout=20) as response:
+            async with session.get(url, headers=self.headers, timeout=20) as response:
                 response.raise_for_status()
                 text = await response.text()
-                return self._extract_links_from_text(text)
+                return self._extract_links_from_text(text, url)
         except Exception as e:
-            print(f"[{self.name}] Error fetching GitHub URL {url}: {e}")
+            print(f"[{self.name}] Error fetching {url}: {e}")
             return []
 
 # Scraper for Telegram channels.
@@ -155,13 +136,9 @@ class TelegramScraper(Scraper):
         self.channel_urls = channel_urls
 
     async def run(self, session):
-        print(f"[{self.name}] Starting scrape...")
         tasks = [self._scrape_channel(session, url) for url in self.channel_urls]
-        results = await asyncio.gather(*tasks)
-
-        all_links = [link for sublist in results for link in sublist]
-        print(f"[{self.name}] Finished. Found {len(all_links)} links.")
-        return all_links
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return [link for res in results if isinstance(res, list) for link in res]
 
     async def _scrape_channel(self, session, url):
         try:
@@ -171,17 +148,14 @@ class TelegramScraper(Scraper):
                 soup = BeautifulSoup(text, 'html.parser')
                 
                 links = []
-                message_containers = soup.select('div.tgme_widget_message_text')
-                for container in message_containers:
+                for container in soup.select('div.tgme_widget_message_text'):
+                    # Look for links in <code> or <pre> tags first for precision
                     code_tags = container.select('pre, code')
-                    if code_tags:
-                        for tag in code_tags:
-                            links.extend(self._extract_links_from_text(tag.get_text()))
-                    else:
-                        links.extend(self._extract_links_from_text(container.get_text()))
+                    text_to_parse = "\n".join(tag.get_text() for tag in code_tags) if code_tags else container.get_text()
+                    links.extend(self._extract_links_from_text(text_to_parse, url))
                 return links
         except Exception as e:
-            print(f"[{self.name}] Error scraping Telegram channel {url}: {e}")
+            print(f"[{self.name}] Error scraping {url}: {e}")
             return []
 
 # Scraper for OpenProxyList.com.
@@ -191,26 +165,18 @@ class OpenProxyListScraper(Scraper):
         self.base_url = "https://openproxylist.com/v2ray/"
 
     async def run(self, session):
-        print(f"[{self.name}] Starting scrape...")
         page_content = await self._scrape_main_page(session)
         if not page_content:
             return []
 
         soup = BeautifulSoup(page_content, 'html.parser')
         tasks = []
+        for a_tag in soup.find_all('a', text={'Raw List', 'V2Ray Subscription'}):
+            if a_tag.get('href'):
+                tasks.append(self._fetch_content(session, a_tag['href']))
 
-        raw_list_tag = soup.find('a', text='Raw List')
-        if raw_list_tag and raw_list_tag.get('href'):
-            tasks.append(self._fetch_content(session, raw_list_tag['href']))
-
-        sub_list_tag = soup.find('a', text='V2Ray Subscription')
-        if sub_list_tag and sub_list_tag.get('href'):
-            tasks.append(self._fetch_content(session, sub_list_tag['href']))
-
-        results = await asyncio.gather(*tasks)
-        all_links = [link for sublist in results for link in sublist]
-        print(f"[{self.name}] Finished. Found {len(all_links)} links.")
-        return all_links
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return [link for res in results if isinstance(res, list) for link in res]
 
     async def _scrape_main_page(self, session):
         try:
@@ -218,7 +184,7 @@ class OpenProxyListScraper(Scraper):
                 response.raise_for_status()
                 return await response.text()
         except Exception as e:
-            print(f"[{self.name}] Error fetching main page: {e}")
+            print(f"[{self.name}] Error on main page: {e}")
             return None
 
     async def _fetch_content(self, session, url):
@@ -226,7 +192,7 @@ class OpenProxyListScraper(Scraper):
             async with session.get(url, headers=self.headers, timeout=20) as response:
                 response.raise_for_status()
                 text = await response.text()
-                return self._extract_links_from_text(text)
+                return self._extract_links_from_text(text, self.base_url)
         except Exception as e:
             print(f"[{self.name}] Error fetching content from {url}: {e}")
             return []
