@@ -2,6 +2,7 @@ import json
 import base64
 from urllib.parse import urlparse, urlunparse, unquote, quote
 import re
+from collections import defaultdict
 
 def create_sanitized_filename(url):
     """Creates a safe, valid filename from a URL."""
