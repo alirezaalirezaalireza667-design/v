@@ -160,7 +160,7 @@ async def main():
     print(f"Total servers in final list: {len(final_servers)}")
 
     # Format the final links for saving
-    final_formatted_links = [format_and_replace_remark(s['uri'], "MyChannel", s['ping']) for s in final_servers]
+    final_formatted_links = [format_and_replace_remark(s['uri'], "@netiranfree", s['ping']) for s in final_servers]
     
     final_output_path = os.path.join(PRIVATE_REPO_PATH, "working_servers.txt")
     save_links_to_file(final_formatted_links, final_output_path)
