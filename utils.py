@@ -1,104 +1,82 @@
-import re
 import json
 import base64
 from urllib.parse import urlparse, urlunparse, unquote, quote
-from collections import defaultdict
+import re
 
 def get_link_fingerprint(uri):
-    """Creates a unique but consistent identifier for a server to filter duplicates."""
+    """
+    Creates a simplified, unique identifier for a server configuration
+    to filter out logical duplicates even if the remarks are different.
+    """
     try:
         if uri.startswith("vmess://"):
+            # For vmess, the core config is Base64 encoded. We decode it.
             encoded_part = uri.split('://', 1)[1]
-            padded_encoded_part = encoded_part + '=' * (-len(encoded_part) % 4)
-            config_str = base64.b64decode(padded_encoded_part).decode('utf-8', errors='ignore')
+            padded_part = encoded_part + '=' * (-len(encoded_part) % 4)
+            config_str = base64.b64decode(padded_part).decode('utf-8', errors='ignore')
             config = json.loads(config_str)
+            # Uniqueness is based on address, port, and user ID.
             return f"vmess_{config.get('add')}_{config.get('port')}_{config.get('id')}"
         else:
+            # For vless, trojan, ss, uniqueness is based on user, host, and port.
             parsed = urlparse(uri)
-            return f"{parsed.scheme}_{parsed.hostname}_{parsed.port}_{parsed.username}"
+            return f"{parsed.scheme}_{parsed.username}@{parsed.hostname}:{parsed.port}"
     except Exception:
+        # If parsing fails for any reason, use the full URI as a fallback fingerprint.
         return uri
 
 def categorize_links(links):
-    """Categorizes a list of links by their protocol (scheme)."""
-    categorized = defaultdict(list)
+    """
+    Groups a list of V2Ray links into a dictionary by their protocol (scheme).
+    """
+    categorized = {}
     for link in links:
         try:
             protocol = urlparse(link).scheme
-            if protocol in ['vless', 'vmess', 'trojan', 'ss']:
+            if protocol:
+                if protocol not in categorized:
+                    categorized[protocol] = []
                 categorized[protocol].append(link)
-        except Exception as e:
-            print(f"Could not parse protocol for link: {link[:50]}... Error: {e}")
+        except (ValueError, IndexError):
+            # Ignore malformed links that can't be parsed
+            continue
     return categorized
 
-def format_and_replace_remark(link, new_channel_name, avg_ping_ms=None):
+def format_and_replace_remark(link, new_name, ping):
     """
-    Updates the remark of a V2Ray link, adds ping, and cleans up old channel names.
+    Updates the remark/fragment of a V2Ray link to a new name and appends
+    the ping. Handles different link protocols correctly.
     """
-    if link.startswith("vmess://"):
-        return format_vmess_remark(link, new_channel_name)
-    
+    ping_str = f"| Ping: {ping}ms"
     try:
-        parsed = urlparse(link)
-        remark = unquote(parsed.fragment)
-        
-        # More comprehensive list of patterns to replace
-        replacements = {
-            "v2ray_configs_pool": "", "@v2ray_configs_pool": "",
-            "t.me/ConfigsHub": "", "ConfigsHub": "",
-            "t.me/PrivateVPNs": "", "VlessConfig": "",
-            "freenet4iran": "", "DirectVPN": "", "FreeV2rays": ""
-        }
-        for old, new in replacements.items():
-            remark = remark.replace(old, new)
-
-        # Clean up any remaining artifacts like multiple spaces or empty brackets
-        remark = re.sub(r'\s+', ' ', remark).strip()
-        remark = re.sub(r'\[\s*\]', '', remark).strip()
-        
-        # Add ping info if available
-        ping_str = ""
-        if avg_ping_ms is not None:
-            # Remove old ping info first
-            remark = re.sub(r'([🅿️🎯\s]*ping:[\d\.]*ms)', '', remark, flags=re.IGNORECASE).strip()
-            remark = re.sub(r'([️\s]*[\d\.]*ms)', '', remark).strip()
-            ping_str = f" 🎯ping:{avg_ping_ms:.0f}ms"
-
-        # Construct the final remark
-        final_remark = f"@{new_channel_name}{ping_str} {remark}"
-        
-        # Rebuild the URL with the new, clean fragment
-        new_parts = parsed._replace(fragment=quote(final_remark.strip()))
-        return urlunparse(new_parts)
-
+        if link.startswith("vmess://"):
+            encoded_part = link.split('://', 1)[1]
+            padded_part = encoded_part + '=' * (-len(encoded_part) % 4)
+            config_str = base64.b64decode(padded_part).decode('utf-8', errors='ignore')
+            config = json.loads(config_str)
+            # Replace the 'ps' (remark) field
+            config['ps'] = f"{new_name} {ping_str}"
+            new_json_str = json.dumps(config, separators=(',', ':'))
+            new_encoded_part = base64.b64encode(new_json_str.encode('utf-8')).decode('utf-8').rstrip("=")
+            return f"vmess://{new_encoded_part}"
+        else:
+            # For other protocols, the remark is in the URL fragment part.
+            parsed = urlparse(link)
+            # Create a new fragment with the desired name and ping.
+            new_fragment = f"{new_name} {ping_str}"
+            # Reconstruct the URL with the new fragment, ensuring it's URL-encoded.
+            new_parts = parsed._replace(fragment=quote(new_fragment))
+            return urlunparse(new_parts)
     except Exception:
-        return link
-
-def format_vmess_remark(link, new_channel_name):
-    """Specifically updates the 'ps' (remark) field within a vmess link's JSON config."""
-    try:
-        encoded_part = link.split('://', 1)[1]
-        padded_encoded_part = encoded_part + '=' * (-len(encoded_part) % 4)
-        config_str = base64.b64decode(padded_encoded_part).decode('utf-8', errors='ignore')
-        config = json.loads(config_str)
-        
-        # Set a clean, new remark
-        config['ps'] = f"@{new_channel_name}"
-        
-        new_json_str = json.dumps(config, separators=(',', ':'))
-        new_encoded_part = base64.b64encode(new_json_str.encode('utf-8')).decode('utf-8').rstrip("=")
-        
-        return f"vmess://{new_encoded_part}"
-    except Exception:
+        # If formatting fails, return the original link to avoid data loss.
         return link
 
 def save_links_to_file(links, filename):
-    """Saves a list of links to a file, overwriting the existing file."""
+    """Saves a list of links to a specified file, one link per line."""
     try:
         with open(filename, 'w', encoding='utf-8') as f:
-            for link in links:
-                f.write(link + '\n')
+            f.write('\n'.join(links))
         print(f"Successfully saved {len(links)} links to {filename}")
     except IOError as e:
-        print(f"Error saving links to {filename}: {e}")
+        print(f"Error: Could not write to file {filename}. Reason: {e}")
 
