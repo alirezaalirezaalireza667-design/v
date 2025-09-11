@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # This is the public repo
-          repository: YOUR_USERNAME/YOUR_PUBLIC_REPO_NAME # <-- IMPORTANT: CHANGE THIS
+          repository: alirezaalirezaalireza667-design/v # <-- IMPORTANT: CHANGE THIS
           path: public_repo
 
       # Step 2: Check out the private repository (where results will be saved)
@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # This is the private repo
-          repository: YOUR_USERNAME/YOUR_PRIVATE_REPO_NAME # <-- IMPORTANT: CHANGE THIS
+          repository: alirezaalirezaalireza667-design/v2raylinksave # <-- IMPORTANT: CHANGE THIS
           path: private_repo
           # Use the PAT stored in secrets to gain access
           token: ${{ secrets.REPO_ACCESS_TOKEN }}
